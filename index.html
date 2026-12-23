@@ -1,6 +1,7 @@
 <!DOCTYPE html>
-<html lang="en" class="h-full">
+<html lang="en" class="h-full" translate="no">
 <head>
+  <meta name="google" content="notranslate">
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Simba — Retail & Operations Platform</title>
@@ -1336,22 +1337,16 @@
     }
 
     function openScannerModal() {
-      openModal(t('Barcode / Phone-Camera Scanner', 'Iskaan-gareeyaha Barcode'), `
-        <div class="space-y-4">
-          <div class="relative h-44 rounded-2xl bg-slate-900 overflow-hidden flex items-center justify-center text-slate-300 text-xs">
-            <div class="scan-laser absolute inset-x-6 h-0.5 bg-emerald-400 shadow-[0_0_12px_#34d399]"></div>
-            <span>${t('Simulated Camera Feed — Tap a barcode below', 'Kamarad Tusaale — Riix barcode hoose')}</span>
-          </div>
-          <div class="grid grid-cols-2 gap-2">
-            ${state.products.slice(0, 4).map(p => `
-              <button onclick="addToCart('${p.id}'); closeModal(); showToast('${p.name} scanned!')" class="p-2.5 rounded-xl border border-slate-200 hover:border-emerald-500 text-left text-xs">
-                <div class="font-mono font-bold text-emerald-700">${p.sku}</div>
-                <div class="font-semibold text-slate-800 truncate">${p.name}</div>
-              </button>
-            `).join('')}
-          </div>
-        </div>
-      `);
+      openModal(t('Barcode / Phone-Camera Scanner', 'Iskaan-gareeyaha Barcode'), scanPanelHtml('posScan'));
+      startScanner('posScan', code => {
+        closeModal();
+        const p = state.products.find(x => String(x.sku || '').trim().toLowerCase() === code.toLowerCase());
+        if (!p) return showToast(`${t('No product with this barcode', 'Alaab leh barcode-kan lama helin')}: ${code}`, 'rose', 6000);
+        const qty = () => state.cart.find(x => x.id === p.id)?.qty || 0;
+        const before = qty();
+        addToCart(p.id);
+        if (qty() > before) showToast(`${p.name}: ${t('added to sale', 'iibka waa lagu daray')}`);
+      });
     }
 
     function openReturnModal() {
@@ -1708,7 +1703,7 @@
       const msg = document.getElementById(id + '_msg');
       const video = document.getElementById(id + '_v');
       setTimeout(() => document.getElementById(id + '_m')?.focus(), 50);
-      if (!navigator.mediaDevices?.getUserMedia || !('BarcodeDetector' in window)) {
+      if (!navigator.mediaDevices?.getUserMedia) {
         if (msg) msg.textContent = t('Live scan not supported here — tap “Take photo”, or type the barcode.', 'Iskaanka toos ah lama taageero — riix “Sawir qaad”, ama qor barcode-ka.');
         return;
       }
@@ -1718,12 +1713,40 @@
         video.srcObject = scanStream;
         await video.play();
         if (msg) msg.textContent = t('Point the camera at a barcode', 'U jeedi kamarada barcode-ka');
-        const detector = new BarcodeDetector();
+        const stream = scanStream;
+        let detect;
+        if ('BarcodeDetector' in window) {
+          const detector = new BarcodeDetector();
+          detect = async () => (await detector.detect(video))[0]?.rawValue;
+        } else {
+          // Browser cannot read barcodes itself: decode camera frames with the library
+          try { await loadQrLib(); }
+          catch (e) {
+            if (msg) msg.textContent = t('Scanner could not load. Check internet, or type the barcode.', 'Scanner-ka ma furmin. Hubi internet-ka, ama qor barcode-ka.');
+            return;
+          }
+          if (scanStream !== stream) return; // closed while loading
+          const reader = new Html5Qrcode(id + '_hid');
+          const canvas = document.createElement('canvas');
+          detect = async () => {
+            if (!video.videoWidth) return;
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            canvas.getContext('2d').drawImage(video, 0, 0);
+            const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.9));
+            return reader.scanFile(new File([blob], 'frame.jpg', { type: 'image/jpeg' }), false);
+          };
+        }
+        if (scanStream !== stream) return;
+        let busy = false;
         scanTimer = setInterval(async () => {
+          if (busy) return;
+          busy = true;
           try {
-            const found = await detector.detect(video);
-            if (found.length && found[0].rawValue) handleScanned(found[0].rawValue);
+            const code = await detect();
+            if (code && scanStream === stream) handleScanned(code);
           } catch (e) { /* keep scanning */ }
+          busy = false;
         }, 400);
       } catch (err) {
         if (msg) msg.textContent = t('Camera blocked here — tap “Take photo”, or type the barcode.', 'Kamarada halkan waa xiran tahay — riix “Sawir qaad”, ama qor barcode-ka.');
@@ -5252,6 +5275,16 @@
       cloudTimer = setTimeout(() => { cloudTimer = null; cloudSync(false); }, 1500);
     }
     async function cloudFetchRemote() {
+      // Egress saver: ask for the version only; if unchanged, reuse the copy already on this phone
+      await cloudBaseReady;
+      const lastVer = localStorage.getItem(CLOUD_VER_KEY);
+      if (cloudBase && lastVer) {
+        const head = await fetch(SUPABASE_URL + '/rest/v1/app_state?id=eq.' + CLOUD_ROW_ID + '&select=updated_at', { headers: cloudHeaders() });
+        if (head.ok) {
+          const h = await head.json();
+          if (h[0] && h[0].updated_at === lastVer) return { data: cloudBase, updated_at: lastVer };
+        }
+      }
       const res = await fetch(SUPABASE_URL + '/rest/v1/app_state?id=eq.' + CLOUD_ROW_ID + '&select=data,updated_at', { headers: cloudHeaders() });
       if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()));
       const rows = await res.json();
@@ -5263,10 +5296,10 @@
       const h = { ...cloudHeaders(), Prefer: 'return=representation' };
       let res;
       if (expectVer) {
-        res = await fetch(SUPABASE_URL + '/rest/v1/app_state?id=eq.' + CLOUD_ROW_ID + '&updated_at=eq.' + encodeURIComponent(expectVer),
+        res = await fetch(SUPABASE_URL + '/rest/v1/app_state?id=eq.' + CLOUD_ROW_ID + '&updated_at=eq.' + encodeURIComponent(expectVer) + '&select=updated_at',
           { method: 'PATCH', headers: h, body: JSON.stringify({ data, updated_at: nowIso }) });
       } else {
-        res = await fetch(SUPABASE_URL + '/rest/v1/app_state',
+        res = await fetch(SUPABASE_URL + '/rest/v1/app_state?select=updated_at',
           { method: 'POST', headers: h, body: JSON.stringify({ id: CLOUD_ROW_ID, data, updated_at: nowIso }) });
         if (res.status === 409) return null;
       }
