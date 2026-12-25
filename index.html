@@ -1708,14 +1708,17 @@
         return;
       }
       try {
-        scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+        scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } });
+        // Keep refocusing where the phone allows it
+        scanStream.getVideoTracks()[0].applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
         if (!document.getElementById(id + '_v')) { stopScanner(); return; } // modal closed meanwhile
         video.srcObject = scanStream;
         await video.play();
         if (msg) msg.textContent = t('Point the camera at a barcode', 'U jeedi kamarada barcode-ka');
         const stream = scanStream;
         let detect;
-        if ('BarcodeDetector' in window) {
+        const formats = 'BarcodeDetector' in window ? await BarcodeDetector.getSupportedFormats().catch(() => []) : [];
+        if (formats.includes('ean_13')) {
           const detector = new BarcodeDetector();
           detect = async () => (await detector.detect(video))[0]?.rawValue;
         } else {
@@ -2055,6 +2058,7 @@
                 <button onclick="openVendorTakeModal('${v.id}')" class="flex-1 py-2.5 rounded-xl bg-amber-500 text-white text-xs font-bold hover:bg-amber-600">🧾 ${t('Took on Credit', 'Qaado')}</button>
               </div>
               <div class="flex flex-wrap gap-2">
+                <button onclick="openVendorExpense('${v.id}')" class="flex-1 min-w-[30%] py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-700 text-xs font-bold hover:bg-amber-100">💸 ${t('Expense', 'Kharash')}</button>
                 <button onclick="openVendorHistory('${v.id}')" class="flex-1 min-w-[30%] py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold hover:border-emerald-500 hover:text-emerald-700">📜 ${t('History', 'Taariikh')}</button>
                 ${digits ? `<a href="tel:+${digits}" target="_top" rel="noopener" class="flex-1 min-w-[30%] py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold hover:border-emerald-500 hover:text-emerald-700 flex items-center justify-center">📞 ${t('Call', 'Wac')}</a>
                 <a href="${wa}" target="_blank" rel="noopener" class="flex-1 min-w-[30%] py-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold hover:bg-emerald-100 flex items-center justify-center">WhatsApp</a>` : ''}
@@ -2264,6 +2268,43 @@
     }
 
     // ---- History ----
+    // ---- Expenses per company (counted in Profit report, does not change the debt) ----
+    function openVendorExpense(id) {
+      const v = findVendor(id); if (!v) return;
+      const list = state.expenses.filter(e => e.vendorId === id);
+      const total = list.reduce((a, e) => a + e.amount, 0);
+      openModal(`${t('Expenses', 'Kharashka')} — ${escHtml(v.name)}`, `
+        <div class="space-y-3">
+          <input id="vxAmt" type="number" step="0.01" min="0" placeholder="${t('Amount ($)', 'Qaddarka ($)')}" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          <input id="vxNote" type="text" placeholder="${t('What was it for? (e.g., Transport)', 'Maxaa loo bixiyay? (tusaale: Gaadiid)')}" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          <button onclick="addVendorExpense('${id}')" class="w-full py-2.5 rounded-xl bg-emerald-600 text-white font-semibold text-sm">${t('Save Expense', 'Kaydi Kharashka')}</button>
+          <div class="text-sm font-bold text-slate-800">${t('Total', 'Wadarta')}: ${fmt(total)}</div>
+          <div class="divide-y divide-slate-100">
+            ${list.map(e => `
+              <div class="py-2 flex items-center justify-between gap-2 text-sm">
+                <div><div class="text-slate-800">${escHtml(e.note)}</div><div class="text-[11px] text-slate-400">${e.date}</div></div>
+                <div class="flex items-center gap-2"><span class="font-bold text-rose-600">-${fmt(e.amount)}</span>${vIsOwner() ? `<button onclick="deleteVendorExpense('${id}', '${e.id}')" class="px-2 py-1 rounded-lg border border-rose-200 text-[11px]">🗑️</button>` : ''}</div>
+              </div>`).join('')}
+          </div>
+        </div>`);
+    }
+    function addVendorExpense(id) {
+      const v = findVendor(id); if (!v) return;
+      const amt = Math.round(Number(document.getElementById('vxAmt').value || 0) * 100) / 100;
+      if (!(amt > 0)) return showToast(t('Enter the amount.', 'Geli qaddarka.'), 'rose');
+      const note = document.getElementById('vxNote').value.trim() || '-';
+      state.expenses.unshift({ id: 'e-' + Date.now(), vendorId: id, category: v.name, note, amount: amt, branchId: state.activeBranchId, date: new Date().toISOString().slice(0, 10) });
+      logActivity(`Logged expense for ${v.name} (${fmt(amt)})`);
+      saveState(); renderAll(); openVendorExpense(id);
+      showToast(t('Expense logged.', 'Kharashkii waa la diiwaangeliyay.'));
+    }
+    function deleteVendorExpense(id, expId) {
+      if (!vIsOwner() || !confirm(t('Delete this expense?', 'Ma tirtiraa kharashkan?'))) return;
+      state.expenses = state.expenses.filter(e => e.id !== expId);
+      logActivity('Deleted a company expense');
+      saveState(); renderAll(); openVendorExpense(id);
+    }
+
     function openVendorHistory(id) {
       const v = findVendor(id); if (!v) return;
       const hist = v.history || [];
@@ -4303,8 +4344,8 @@
               ${state.expenses.map(e => `
                 <div class="py-2.5 flex items-center justify-between text-sm">
                   <div>
-                    <div class="font-semibold text-slate-800">${e.category}</div>
-                    <div class="text-xs text-slate-500">${e.note}</div>
+                    <div class="font-semibold text-slate-800">${escHtml(e.category)}</div>
+                    <div class="text-xs text-slate-500">${escHtml(e.note)}</div>
                   </div>
                   <span class="font-bold text-rose-600">-${fmt(e.amount)}</span>
                 </div>
@@ -5191,7 +5232,7 @@
     // ---------------------------------------------------------------------
     const CLOUD_VER_KEY = 'xisaabhaye_cloud_ver';
     const DELTA_PARENTS = ['stock'];           // numbers merged by adding both sides' changes (balance + stock)
-    let cloudBase = null, cloudAgain = false;
+    let cloudBase = null, cloudAgain = false, cloudFullChecked = false;   // first sync after opening reads the real server copy
 
     async function idbPutKey(key, val) {
       const db = await idbOpen();
@@ -5278,7 +5319,7 @@
       // Egress saver: ask for the version only; if unchanged, reuse the copy already on this phone
       await cloudBaseReady;
       const lastVer = localStorage.getItem(CLOUD_VER_KEY);
-      if (cloudBase && lastVer) {
+      if (cloudFullChecked && cloudBase && lastVer) {
         const head = await fetch(SUPABASE_URL + '/rest/v1/app_state?id=eq.' + CLOUD_ROW_ID + '&select=updated_at', { headers: cloudHeaders() });
         if (head.ok) {
           const h = await head.json();
@@ -5288,6 +5329,7 @@
       const res = await fetch(SUPABASE_URL + '/rest/v1/app_state?id=eq.' + CLOUD_ROW_ID + '&select=data,updated_at', { headers: cloudHeaders() });
       if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()));
       const rows = await res.json();
+      cloudFullChecked = true;
       return rows[0] || null;
     }
     // Returns the new updated_at, or null if somebody else wrote first (then we fetch + merge again).
@@ -5322,24 +5364,32 @@
         if (!(await cloudSignedIn())) return;
         for (let attempt = 0; attempt < 4; attempt++) {
           const remote = await cloudFetchRemote();
-          const local = cloudSharedSnapshot();
+          const local = JSON.parse(JSON.stringify(cloudSharedSnapshot()));   // frozen copy
           const lastVer = localStorage.getItem(CLOUD_VER_KEY);
           const syncedBefore = !!(lastVer || localStorage.getItem(CLOUD_TS_KEY));
           let merged;
           if (!remote) merged = local;                                         // very first upload
           else if (!cloudBase && !syncedBefore) {                              // brand-new phone: take the cloud copy
             if (!same(local, remote.data)) idbPutKey('backupBeforeAdopt', { ts: Date.now(), json: JSON.stringify(local) }).catch(() => {});
-            merged = remote.data;
+            // Keep what was added on this phone before cloud login (untouched demo data is ignored)
+            const base = createDefaultState();
+            migrateCustomerBranches(base); migrateVendors(base); migrateVendorsV4(base);
+            merged = m3(base, local, remote.data);
           }
           else if (cloudBase && lastVer === remote.updated_at) merged = local; // nobody else changed the cloud
           else merged = m3(cloudBase || {}, local, remote.data);               // combine both sides
-          if (!same(merged, local)) { cloudAdopt(merged); didAdopt = true; }
+          merged = JSON.parse(JSON.stringify(merged));
           let ver = remote ? remote.updated_at : null;
           if (!remote || !same(merged, remote.data)) {
             ver = await cloudWrite(merged, remote ? remote.updated_at : null);
             if (!ver) continue;
           }
+          // Keep anything typed on this phone while the upload was running, and upload it next
+          const now = JSON.parse(JSON.stringify(cloudSharedSnapshot()));
+          const next = same(now, local) ? merged : m3(local, now, merged);
           cloudBase = JSON.parse(JSON.stringify(merged));
+          if (!same(next, merged)) cloudAgain = true;
+          if (!same(next, now)) { cloudAdopt(JSON.parse(JSON.stringify(next))); didAdopt = true; }
           localStorage.setItem(CLOUD_VER_KEY, ver);
           localStorage.setItem(CLOUD_TS_KEY, String(Date.now()));
           idbPutKey('cloudBase', cloudBase).catch(() => {});
@@ -5348,8 +5398,28 @@
         }
       } catch (err) { cloudError(err); }
       finally { cloudBusy = false; }
+      if (cloudReady) recoverLostCustomers().catch(e => console.warn('Recovery skipped:', e));
       if (didAdopt) { renderAll(); if (initial) showToast(t('Synced from cloud', 'Xogta server-ka waa la soo dejiyay')); }
       if (cloudAgain) { cloudAgain = false; setTimeout(() => cloudSync(false), 300); }
+    }
+    // One-time recovery: bring back customers that an earlier first sync removed from this phone
+    async function recoverLostCustomers() {
+      const FLAG = 'xisaabhaye_recovered_v1';
+      if (localStorage.getItem(FLAG) || !localStorage.getItem(CLOUD_VER_KEY)) return;
+      const db = await idbOpen();
+      const rec = await new Promise((res, rej) => {
+        const rq = db.transaction('kv', 'readonly').objectStore('kv').get('backupBeforeAdopt');
+        rq.onsuccess = () => res(rq.result || null); rq.onerror = () => rej(rq.error);
+      });
+      const digits = p => String(p || '').replace(/\D/g, '');
+      const lost = rec ? (JSON.parse(rec.json).customers || []).filter(c => !['c1', 'c2', 'c3'].includes(c.id) &&
+        !state.customers.some(x => x.id === c.id || (x.branchId === c.branchId && digits(x.phone) === digits(c.phone)))) : [];
+      localStorage.setItem(FLAG, '1');
+      if (!lost.length) return;
+      state.customers.unshift(...lost);
+      migrateCustomerBranches(state);
+      saveState(); renderAll();
+      showToast(t(`Recovered ${lost.length} customer(s).`, `Waxaa la soo celiyay ${lost.length} macmiil.`), 'emerald', 15000);
     }
     function cloudPull(initial) { return cloudSync(initial); }
     function cloudPush() { return cloudSync(false); }
