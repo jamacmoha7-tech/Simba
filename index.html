@@ -5232,6 +5232,7 @@
     // ---------------------------------------------------------------------
     const CLOUD_VER_KEY = 'xisaabhaye_cloud_ver';
     const DELTA_PARENTS = ['stock'];           // numbers merged by adding both sides' changes (balance + stock)
+    let cloudBaseVer = null;   // version of THIS tab's cloudBase (localStorage is shared between tabs)
     let cloudBase = null, cloudAgain = false, cloudFullChecked = false;   // first sync after opening reads the real server copy
 
     async function idbPutKey(key, val) {
@@ -5249,7 +5250,11 @@
           const rq = db.transaction('kv', 'readonly').objectStore('kv').get('cloudBase');
           rq.onsuccess = () => res(rq.result || null); rq.onerror = () => rej(rq.error);
         });
-      } catch (e) { cloudBase = null; }
+        cloudBaseVer = await new Promise((res, rej) => {
+          const rq = db.transaction('kv', 'readonly').objectStore('kv').get('cloudBaseVer');
+          rq.onsuccess = () => res(rq.result || null); rq.onerror = () => rej(rq.error);
+        });
+      } catch (e) { cloudBase = null; cloudBaseVer = null; }
     })();
 
     function canon(x) {
@@ -5319,7 +5324,7 @@
       // Egress saver: ask for the version only; if unchanged, reuse the copy already on this phone
       await cloudBaseReady;
       const lastVer = localStorage.getItem(CLOUD_VER_KEY);
-      if (cloudFullChecked && cloudBase && lastVer) {
+      if (cloudFullChecked && cloudBase && cloudBaseVer && cloudBaseVer === lastVer) {
         const head = await fetch(SUPABASE_URL + '/rest/v1/app_state?id=eq.' + CLOUD_ROW_ID + '&select=updated_at', { headers: cloudHeaders() });
         if (head.ok) {
           const h = await head.json();
@@ -5376,7 +5381,7 @@
             migrateCustomerBranches(base); migrateVendors(base); migrateVendorsV4(base);
             merged = m3(base, local, remote.data);
           }
-          else if (cloudBase && lastVer === remote.updated_at) merged = local; // nobody else changed the cloud
+          else if (cloudBase && cloudBaseVer === remote.updated_at) merged = local; // nobody else changed the cloud
           else merged = m3(cloudBase || {}, local, remote.data);               // combine both sides
           merged = JSON.parse(JSON.stringify(merged));
           let ver = remote ? remote.updated_at : null;
@@ -5388,11 +5393,12 @@
           const now = JSON.parse(JSON.stringify(cloudSharedSnapshot()));
           const next = same(now, local) ? merged : m3(local, now, merged);
           cloudBase = JSON.parse(JSON.stringify(merged));
+          cloudBaseVer = ver;
           if (!same(next, merged)) cloudAgain = true;
           if (!same(next, now)) { cloudAdopt(JSON.parse(JSON.stringify(next))); didAdopt = true; }
           localStorage.setItem(CLOUD_VER_KEY, ver);
           localStorage.setItem(CLOUD_TS_KEY, String(Date.now()));
-          idbPutKey('cloudBase', cloudBase).catch(() => {});
+          idbPutKey('cloudBase', cloudBase).then(() => idbPutKey('cloudBaseVer', ver)).catch(() => {});
           cloudReady = true; cloudErrShown = false;
           break;
         }
@@ -5432,5 +5438,6 @@
 
     window.addEventListener('DOMContentLoaded', () => idbReady.then(renderAll));
   </script>
+  <script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn('Offline setup failed:', e));</script>
 </body>
 </html>
